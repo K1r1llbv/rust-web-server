@@ -1,38 +1,39 @@
-use rust_web_server::ThreadPool;
-use std::{
+use tokio::{
     fs,
-    io::{BufReader, prelude::*},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
 };
 
-fn main() {
+#[tokio::main]
+async fn main() {
     let mut counter = 0;
-    let listener = TcpListener::bind("127.0.0.1:7878").unwrap();
-
-    let pool = ThreadPool::new(4);
+    let listener = TcpListener::bind("127.0.0.1:7878").await.unwrap();
 
     println!("server is listening now!");
 
-    for stream in listener.incoming().take(2) {
-        let stream = stream.unwrap();
+    loop {
+        let (stream, _) = listener.accept().await.unwrap();
 
         counter += 1;
         println!("accepted connection number {counter}");
 
-        pool.execute(move || {
-            handle_connection_stream(stream);
+        tokio::spawn(async move {
+            handle_connection_stream(stream).await;
         });
     }
 }
 
-fn handle_connection_stream(mut stream: TcpStream) {
-    let reader = BufReader::new(&stream);
+async fn handle_connection_stream(mut stream: TcpStream) {
+    let reader = BufReader::new(&mut stream);
+    let mut lines = reader.lines();
+    let mut request_lines = Vec::new();
 
-    let request_lines: Vec<String> = reader
-        .lines()
-        .map(|line| line.unwrap())
-        .take_while(|line| !line.is_empty())
-        .collect();
+    while let Some(line) = lines.next_line().await.unwrap() {
+        if line.is_empty() {
+            break;
+        }
+        request_lines.push(line);
+    }
 
     println!("request was:\n{request_lines:#?}");
 
@@ -41,7 +42,10 @@ fn handle_connection_stream(mut stream: TcpStream) {
             "GET / HTTP/1.1" => ("HTTP/1.1 200 OK", "hello.html"),
             _ => ("HTTP/1.1 404 NOT FOUND", "404.html"),
         };
-        let contents = fs::read_to_string(file_path).expect("Не удалось прочитать html документ");
+
+        let contents = fs::read_to_string(file_path)
+            .await
+            .expect("Не удалось прочитать html документ");
 
         let response = format!(
             "{}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -50,6 +54,6 @@ fn handle_connection_stream(mut stream: TcpStream) {
             contents,
         );
 
-        stream.write_all(response.as_bytes()).unwrap();
+        stream.write_all(response.as_bytes()).await.unwrap();
     };
 }
